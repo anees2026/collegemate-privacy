@@ -1,0 +1,42 @@
+name: CollegeMate performance audit
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/performance-audit.yml'
+permissions:
+  contents: read
+jobs:
+  lighthouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out website
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Run Lighthouse on mobile and desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8765 --bind 127.0.0.1 > /tmp/collegemate-http.log 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          for i in {1..15}; do
+            if curl -fsS http://127.0.0.1:8765/collegemate/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8765/collegemate/ >/dev/null
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium)"
+          npm exec --yes --package=lighthouse@12.6.0 -- lighthouse http://127.0.0.1:8765/collegemate/ --chrome-flags="--headless --no-sandbox" --only-categories=performance,accessibility,best-practices,seo --output=json --output-path=/tmp/cm-mobile.json --quiet
+          npm exec --yes --package=lighthouse@12.6.0 -- lighthouse http://127.0.0.1:8765/collegemate/ --preset=desktop --chrome-flags="--headless --no-sandbox" --only-categories=performance,accessibility,best-practices,seo --output=json --output-path=/tmp/cm-desktop.json --quiet
+          node <<'NODE'
+          const fs=require('fs');
+          let summary='## CollegeMate Lighthouse audit (local preview)\n\nThese are simulated lab measurements of the checked-out website, not field Core Web Vitals or live hosting latency.\n\n';
+          for(const device of ['mobile','desktop']){
+            const r=JSON.parse(fs.readFileSync('/tmp/cm-'+device+'.json','utf8'));
+            if(r.runtimeError)throw Error(r.runtimeError.message);
+            const scores=Object.entries(r.categories).map(([id,c])=>id+': '+Math.round(c.score*100)).join(', ');
+            const metrics=['largest-contentful-paint','cumulative-layout-shift','total-blocking-time','first-contentful-paint','speed-index'].map(id=>id+': '+(r.audits[id]?.displayValue??'unavailable')).join(', ');
+            const out='### '+device+'\n\n'+scores+'\n\n'+metrics+'\n\n';
+            console.log(out); summary+=out;
+          }
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,summary);
+          NODE
